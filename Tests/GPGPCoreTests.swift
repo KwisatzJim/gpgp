@@ -225,6 +225,42 @@ final class CryptoWorkflowTests: XCTestCase {
         }
     }
 
+    func testDeleteKeysClearsOnlyMatchingSenderAndApprovals() throws {
+        let isolated = try Fixture()
+        defer { isolated.close() }
+        let policy = isolated.folder.appendingPathComponent("recipients.json")
+        let sender = isolated.folder.appendingPathComponent("sender.json")
+        let privateKeys = try KeyringCatalog.list(secret: true, executable: isolated.gpg, keyring: isolated.home)
+        let own = try XCTUnwrap(privateKeys.first { $0.fingerprint == isolated.own })
+        let active = SenderIdentity(email: Fixture.email, fingerprint: own.fingerprint)
+        try active.save(keys: privateKeys, at: sender)
+
+        let publicFile = isolated.folder.appendingPathComponent("public-key.pgp")
+        let exported = try KeyringCatalog.command(fixture.gpg, ["--no-options", "--homedir", fixture.home.path,
+            "--batch", "--output", publicFile.path, "--export", fixture.bob])
+        XCTAssertEqual(exported.status, 0, exported.error)
+        try KeyringCatalog.importRecipient(Data(contentsOf: publicFile), email: "bob@example.invalid",
+            fingerprint: fixture.bob, executable: isolated.gpg, keyring: isolated.home, policy: policy)
+        try KeyringCatalog.approve(email: "alias@example.invalid", fingerprint: fixture.bob, at: policy)
+        try KeyringCatalog.approve(email: Fixture.email, fingerprint: own.fingerprint, at: policy)
+        let publicKeys = try KeyringCatalog.list(executable: isolated.gpg, keyring: isolated.home)
+        let publicOnly = try XCTUnwrap(publicKeys.first { $0.fingerprint == fixture.bob })
+        let publicViewOfOwn = try XCTUnwrap(publicKeys.first { $0.fingerprint == own.fingerprint })
+        XCTAssertThrowsError(try KeyringCatalog.delete(publicViewOfOwn, executable: isolated.gpg,
+            keyring: isolated.home, policy: policy, sender: sender))
+
+        try KeyringCatalog.delete(publicOnly, executable: isolated.gpg, keyring: isolated.home, policy: policy, sender: sender)
+        XCTAssertEqual(try SenderIdentity.load(at: sender), active)
+        XCTAssertEqual(try KeyringCatalog.approvals(at: policy).map(\.fingerprint), [own.fingerprint])
+        try KeyringCatalog.delete(own, executable: isolated.gpg, keyring: isolated.home, policy: policy, sender: sender)
+        XCTAssertNil(try SenderIdentity.load(at: sender))
+        XCTAssertTrue(try KeyringCatalog.approvals(at: policy).isEmpty)
+        for secret in [false, true] {
+            let remaining = try KeyringCatalog.list(secret: secret, executable: isolated.gpg, keyring: isolated.home)
+            XCTAssertEqual(remaining.map(\.fingerprint), [isolated.bob])
+        }
+    }
+
     func testIdentityBackupReviewAndRestore() throws {
         let backup = fixture.folder.appendingPathComponent("identity-backup")
         try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false)

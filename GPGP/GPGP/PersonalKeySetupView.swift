@@ -7,6 +7,7 @@ struct PersonalKeySetupView: View {
     @State private var confirmCreation = false
     @State private var showingCreation = false
     @State private var showingImport = false
+    @State private var showingKeyManagement = false
     @State private var keyListRevision = 0
     @State private var result: String?
     @State private var backingUp = false
@@ -40,6 +41,8 @@ struct PersonalKeySetupView: View {
             .disabled(executable == nil || creating || backingUp)
         }
         SenderSelectionView(didSave: refresh).id(keyListRevision)
+        Button("Manage Keys…") { showingKeyManagement = true }
+            .disabled(executable == nil || creating || backingUp || checking)
         GroupBox("Your personal email key") {
             VStack(alignment: .leading, spacing: 10) {
                 Text(selected?.email ?? "No sender selected").font(.headline)
@@ -80,6 +83,11 @@ struct PersonalKeySetupView: View {
         }
         }
         .onAppear(perform: refresh)
+        .sheet(isPresented: $showingKeyManagement) {
+            if let executable {
+                ManageKeysView(executable: executable) { keyListRevision += 1; refresh() }
+            }
+        }
         .sheet(isPresented: $showingCreation) { creationSheet }
         .sheet(isPresented: $showingImport) {
             if let executable {
