@@ -131,6 +131,42 @@ nonisolated enum KeyringCatalog {
     static func revoke(email: String, at url: URL = policyFile) throws {
         try save(approvals(at: url).filter { $0.email != email }, to: url)
     }
+
+    static func delete(_ key: GPGPKey, executable: String, keyring: URL = home,
+                       policy: URL = policyFile, sender: URL = SenderIdentity.file) throws {
+        let fingerprint = key.fingerprint
+        guard validFingerprint(fingerprint), fingerprint.utf8.allSatisfy({
+            (48...57).contains($0) || (65...70).contains($0)
+        }), try list(executable: executable, keyring: keyring).contains(where: { $0.fingerprint == fingerprint }) else {
+            throw failure("The selected key is no longer in the keyring. Refresh the list and try again.")
+        }
+        let hasSecret = try list(secret: true, executable: executable, keyring: keyring)
+            .contains { $0.fingerprint == fingerprint }
+        guard hasSecret == key.secret else {
+            throw failure("The key’s private material changed. Review the updated key before deleting it.")
+        }
+
+        let selection = try SenderIdentity.load(at: sender)
+        let existingApprovals = try approvals(at: policy)
+        let keptApprovals = existingApprovals.filter { $0.fingerprint.uppercased() != fingerprint }
+        // Clear references first so a failed or partial deletion cannot leave an
+        // identity selected or silently reapprove it after a future import.
+        do {
+            if keptApprovals.count != existingApprovals.count { try save(keptApprovals, to: policy) }
+            if selection?.fingerprint == fingerprint { try FileManager.default.removeItem(at: sender) }
+            let operation = hasSecret ? "--delete-secret-and-public-key" : "--delete-keys"
+            // The user already confirmed deletion of this exact fingerprint.
+            let result = try command(executable, ["--no-options", "--homedir", keyring.path, "--batch", "--no-tty", "--yes",
+                operation, "--", fingerprint], timeout: 90)
+            guard result.status == 0,
+                  try !list(executable: executable, keyring: keyring).contains(where: { $0.fingerprint == fingerprint }) else {
+                throw failure(result.error.isEmpty ? "GnuPG could not confirm deletion." : result.error)
+            }
+        } catch {
+            throw failure("Key deletion did not complete. Review the key list and any sender or recipient settings cleared for this key. \(error.localizedDescription)")
+        }
+    }
+
     private static func save(_ entries: [RecipientApproval], to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         if !FileManager.default.fileExists(atPath: directory.path) {
