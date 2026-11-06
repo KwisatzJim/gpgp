@@ -40,6 +40,7 @@ enum PersonalMessageSigner {
             let packaged = OutgoingSignedMail.assemble(prepared, signature: armor)
             // Fail before sending if MIME encoding pushes the result beyond
             // this version’s receive limit or creates an unsupported package.
+            try MailKitEncryptionTransport.checkOutgoingSize(packaged)
             _ = try IncomingSignedMail.parse(packaged)
             return (packaged, nil)
         } catch { return (nil, error.localizedDescription) }

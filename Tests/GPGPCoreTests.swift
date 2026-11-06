@@ -24,6 +24,22 @@ final class FormatAndPolicyTests: XCTestCase {
         XCTAssertEqual(MailKitEncryptionTransport.decoded(Data([0, 13, 10, 255])), Data([0, 10, 255]))
     }
 
+    func testSecuredMessageSizeAndOversizedMessageRecognition() throws {
+        let limit = MailKitEncryptionTransport.maximumOutgoingBytes
+        let incoming = MailKitEncryptionTransport.maximumIncomingBytes
+        let headers = Data("Content-Type: multipart/encrypted; boundary=x;\n protocol=\"application/pgp-encrypted\"\n\n".utf8)
+        let maximum = headers + Data(repeating: 65, count: limit - headers.count)
+        XCTAssertNoThrow(try MailKitEncryptionTransport.checkOutgoingSize(maximum))
+        XCTAssertThrowsError(try MailKitEncryptionTransport.checkOutgoingSize(maximum + Data([65])))
+        XCTAssertEqual(limit + 64 * 1024, incoming)
+        let oversized = maximum + Data(repeating: 65, count: incoming - limit + 1)
+        XCTAssertEqual(MailKitEncryptionTransport.incomingPGPEncryption(oversized), true)
+        let signed = Data("Content-Type: multipart/signed; protocol=application/pgp-signature\r\n\r\n".utf8)
+        XCTAssertEqual(MailKitEncryptionTransport.incomingPGPEncryption(signed), false)
+        let unrelated = Data("Content-Type: multipart/signed; protocol=application/pkcs7-signature\nSubject: application/pgp-signature\n\n".utf8)
+        XCTAssertNil(MailKitEncryptionTransport.incomingPGPEncryption(unrelated))
+    }
+
     func testMalformedEncryptedMessagesAreNotAccepted() {
         for input in ["not MIME", "Content-Type: multipart/encrypted; boundary=x\r\n\r\n",
                       "Content-Type: multipart/encrypted; boundary=x\r\nContent-Type: application/octet-stream\r\n\r\n"] {
@@ -150,6 +166,37 @@ final class CryptoWorkflowTests: XCTestCase {
         }
     }
 
+    func testDecryptRecognizesSignatureInsideOpenPGPData() throws {
+        let content = try OutgoingSignedMail.prepare(fixture.message)
+        let input = fixture.folder.appendingPathComponent("packet-signed-input.mime")
+        try content.content.write(to: input)
+        let envelope = PersonalMessageEncryptor.encode(fixture.message, executable: fixture.gpg,
+            keyring: fixture.home, fingerprint: fixture.own, sign: false)
+        let raw = try XCTUnwrap(envelope.0, envelope.1 ?? "")
+        let original = try IncomingEncryptedMail.parse(raw)
+        let armorRange = try XCTUnwrap(raw.range(of: original.encrypted))
+        for digest in ["SHA256", "SHA224"] {
+            let signed = try KeyringCatalog.command(fixture.gpg, ["--no-options", "--homedir", fixture.home.path,
+                "--batch", "--no-tty", "--trust-model", "always", "--armor", "--pinentry-mode", "loopback",
+                "--passphrase", "", "--local-user", fixture.own + "!", "--recipient", fixture.own,
+                "--digest-algo", digest, "--output", "-", "--sign", "--encrypt", input.path])
+            XCTAssertEqual(signed.status, 0, signed.error)
+            var message = raw
+            message.replaceSubrange(armorRange, with: CanonicalMIME.lineEndings(Data(signed.output.utf8)))
+            let decoded = IncomingMessageDecryptor.decrypt(message, executable: fixture.gpg, keyring: fixture.home)
+            XCTAssertNil(decoded.3)
+            if digest == "SHA256" {
+                XCTAssertEqual(decoded.0, original.restore(content.content))
+                XCTAssertEqual(decoded.1, fixture.own)
+                XCTAssertNil(decoded.2)
+            } else {
+                XCTAssertNil(decoded.0)
+                XCTAssertNil(decoded.1)
+                XCTAssertNotNil(decoded.2)
+            }
+        }
+    }
+
     func testHTMLAndAttachmentRoundTripsPreserveMIME() throws {
         let binary = Data((0...255).map { UInt8($0) })
         let attachment = binary.base64EncodedString()
@@ -210,6 +257,30 @@ final class CryptoWorkflowTests: XCTestCase {
         XCTAssertEqual(try KeyringCatalog.list(secret: true, executable: fixture.gpg, keyring: restoredHome).count, 1)
         try Data("damaged backup".utf8).write(to: backup.appendingPathComponent("personal-secret-key.asc"))
         XCTAssertThrowsError(try IdentityImport.review(backup, executable: fixture.gpg))
+    }
+
+    func testStandalonePrivateKeyCanBeBackedUpAndRestoredWithoutCertificate() throws {
+        let standalone = fixture.folder.appendingPathComponent("standalone-private.asc")
+        let exported = try KeyringCatalog.command(fixture.gpg, ["--no-options", "--homedir", fixture.home.path,
+            "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--armor", "--export-secret-keys", fixture.own])
+        XCTAssertEqual(exported.status, 0, exported.error)
+        try Data(exported.output.utf8).write(to: standalone)
+        let direct = try IdentityImport.review(standalone, executable: fixture.gpg)
+        let importedHome = fixture.folder.appendingPathComponent("standalone-keys")
+        _ = try IdentityImport.restore(direct, executable: fixture.gpg, keyring: importedHome, configureDialog: false)
+        let destination = fixture.folder.appendingPathComponent("backups-without-certificate")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let result = PersonalKeyBackup.create(executable: fixture.gpg, destination: destination, keyring: importedHome,
+            identity: Fixture.email, selectedFingerprint: fixture.own)
+        XCTAssertTrue(result.contains("Warning: No revocation certificate"), result)
+        let backups = try FileManager.default.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
+        XCTAssertEqual(backups.count, 1)
+        let backup = try XCTUnwrap(backups.first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backup.appendingPathComponent("revocation-certificate.rev").path))
+        let review = try IdentityImport.review(backup, executable: fixture.gpg)
+        let restoredHome = fixture.folder.appendingPathComponent("standalone-restored")
+        _ = try IdentityImport.restore(review, executable: fixture.gpg, keyring: restoredHome, configureDialog: false)
+        XCTAssertEqual(try KeyringCatalog.list(secret: true, executable: fixture.gpg, keyring: restoredHome).first?.fingerprint, fixture.own)
     }
 
     func testRecipientImportReviewRejectsSecretKeys() throws {
@@ -277,7 +348,8 @@ private final class Fixture {
     }
     func close() {
         let gpgconf = URL(fileURLWithPath: gpg).deletingLastPathComponent().appendingPathComponent("gpgconf").path
-        for location in [home, folder.appendingPathComponent("empty"), folder.appendingPathComponent("import-keyring"), folder.appendingPathComponent("restore-keys")] {
+        for location in [home, folder.appendingPathComponent("empty"), folder.appendingPathComponent("import-keyring"), folder.appendingPathComponent("restore-keys"),
+                         folder.appendingPathComponent("standalone-keys"), folder.appendingPathComponent("standalone-restored")] {
             _ = try? KeyringCatalog.command(gpgconf, ["--homedir", location.path, "--kill", "gpg-agent"])
         }
         try? FileManager.default.removeItem(at: folder)

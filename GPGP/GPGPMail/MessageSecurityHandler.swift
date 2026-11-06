@@ -96,19 +96,10 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
     // MARK: - Decoding Messages
 
     func decodedMessage(forMessageData data: Data) -> MEDecodedMessage? {
-        guard data.count <= 2 * 1024 * 1024 else { return nil }
-        // Recognize headers in both Mail's LF storage format and wire CRLF.
-        // The helper restores canonical MIME bytes before checking signatures.
-        let prefix = String(decoding: data.prefix(65536), as: UTF8.self)
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\n", with: "\r\n")
-        guard let end = prefix.range(of: "\r\n\r\n") else { return nil }
-        let headers = String(prefix[..<end.lowerBound])
-        let encrypted = headers.range(of: #"(?im)^Content-Type:\s*multipart/encrypted\s*;"#, options: .regularExpression) != nil
-            && headers.range(of: "application/pgp-encrypted", options: .caseInsensitive) != nil
-        let signed = headers.range(of: #"(?im)^Content-Type:\s*multipart/signed\s*;"#, options: .regularExpression) != nil
-            && headers.range(of: "application/pgp-signature", options: .caseInsensitive) != nil
-        guard encrypted || signed else { return nil }
+        guard let encrypted = MailKitEncryptionTransport.incomingPGPEncryption(data) else { return nil }
+        guard data.count <= MailKitEncryptionTransport.maximumIncomingBytes else {
+            return DecodingFailurePresentation.make(details: "This PGP/MIME message exceeds GPGP’s 2 MiB incoming size limit.", encrypted: encrypted)
+        }
         Self.log.notice("Incoming PGP/MIME decoding requested: encrypted=\(encrypted)")
         let reply = encrypted ? IncomingVerificationClient.decrypt(data) : IncomingVerificationClient.verify(data)
         if let error = reply.encryptionError ?? reply.error {

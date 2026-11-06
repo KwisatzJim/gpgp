@@ -9,7 +9,7 @@ No public binary release is available yet. The notarized 0.2.0 DMG is currently 
 ## Using the app
 
 - **Overview:** readiness, personal identity, and Mail instructions.
-- **My Key:** select a private key and sender address, inspect your personal fingerprint and expiration, export the public key, or create a private-key recovery backup. **Import Identity** restores a GPGP backup folder (including manifest checksum verification) or a single private-key file. Review the fingerprint before importing; the selected sender is kept until you explicitly choose the restored key. Recovery certificates are stored for backup, never imported as revocations. **Create New Identity** is always available and creates a separate signing key and encryption subkey for a name and email address, valid for one year. It does not change the selected sender; select the new identity explicitly when ready. Backups contain secrets; store them securely.
+- **My Key:** select a private key and sender address, inspect your personal fingerprint and expiration, export the public key, or create a private-key recovery backup. **Import Identity** restores a GPGP backup folder (including manifest checksum verification) or a single private-key file. Review the fingerprint before importing; the selected sender is kept until you explicitly choose the restored key. Recovery certificates are stored for backup, never imported as revocations. **Create New Identity** is always available and creates a separate signing key and encryption subkey for a name and email address, valid for one year. It does not change the selected sender; select the new identity explicitly when ready. Backups contain secrets; store them securely. If the identity has no revocation certificate, GPGP warns and backs up the keys alone.
 - **Recipients:** import a public key, compare its fingerprint with the recipient over a trusted channel, and approve the exact fingerprint for an email address. Approval can be removed without deleting the key. Your own key is included in encryption so Sent messages remain readable.
 - **Connection:** enable/restart the helper and check GnuPG. Restart the helper after rebuilding it.
 - **Diagnostics:** isolated test keys and Mail troubleshooting, separate from personal keys.
@@ -20,9 +20,9 @@ In Mail, enable GPGP under Settings → Extensions. Choose your private key and 
 
 ## Supported formats and limits
 
-- PGP/MIME detached SHA-256 signing; SHA-256, SHA-384, and SHA-512 verification. Encrypt-only and sign-then-encrypt messages. The declared MIME digest must match GnuPG’s verified signature digest.
+- PGP/MIME detached SHA-256 signing; SHA-256, SHA-384, and SHA-512 verification. Encrypt-only and sign-then-encrypt messages, including signatures inside the OpenPGP encrypted data. The declared MIME digest must match GnuPG’s verified signature digest.
 - Plain text, HTML, and standard multipart/mixed, multipart/alternative, and multipart/related content with ASCII MIME encoding (including base64 attachments).
-- Input messages up to 2 MB; encryption overhead also counts toward the incoming limit. This is a small-message development limit.
+- Incoming PGP/MIME messages up to 2 MiB. The outgoing secured message, including MIME and encryption overhead, must leave 64 KiB for headers added during delivery.
 - Approved To/Cc recipients, up to 100; encrypted Bcc is blocked. Send separate messages when hiding recipients.
 - Local public keys only. No keyserver downloads, automatic imports, inline PGP, key rotation/revocation management, or support for every signature digest and MIME variant.
 - Incoming MIME boundaries currently accept letters, digits, underscores, and hyphens. Some other clients’ MIME formats will be rejected explicitly.

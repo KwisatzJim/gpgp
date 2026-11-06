@@ -1,6 +1,34 @@
 import Foundation
 
 enum MailKitEncryptionTransport {
+    static let maximumIncomingBytes = 2 * 1024 * 1024
+    // Delivery can add headers after Mail hands the message to the extension.
+    static let maximumOutgoingBytes = maximumIncomingBytes - 64 * 1024
+
+    static func checkOutgoingSize(_ raw: Data) throws {
+        guard raw.count <= maximumOutgoingBytes else {
+            throw NSError(domain: "com.JimKelley.GPGP.Mail", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "The secured message is too large. Reduce the message or remove an attachment to leave room for delivery headers."
+            ])
+        }
+    }
+
+    /// Returns true for encrypted PGP/MIME, false for signed PGP/MIME, and nil otherwise.
+    static func incomingPGPEncryption(_ data: Data) -> Bool? {
+        // Recognize headers in both Mail's LF storage format and wire CRLF.
+        // The helper restores canonical MIME bytes before checking signatures.
+        let prefix = String(decoding: data.prefix(128 * 1024), as: UTF8.self)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+        guard let end = prefix.range(of: "\n\n") else { return nil }
+        let headers = String(prefix[..<end.lowerBound])
+            .replacingOccurrences(of: #"\n[ \t]+"#, with: " ", options: .regularExpression)
+        let encrypted = #"(?im)^Content-Type:[ \t]*multipart/encrypted[ \t]*(?:;[^\n]*?)?;[ \t]*protocol[ \t]*=[ \t]*(?:"application/pgp-encrypted"|application/pgp-encrypted)(?=[ \t]*(?:;|$))"#
+        let signed = #"(?im)^Content-Type:[ \t]*multipart/signed[ \t]*(?:;[^\n]*?)?;[ \t]*protocol[ \t]*=[ \t]*(?:"application/pgp-signature"|application/pgp-signature)(?=[ \t]*(?:;|$))"#
+        if headers.range(of: encrypted, options: .regularExpression) != nil { return true }
+        if headers.range(of: signed, options: .regularExpression) != nil { return false }
+        return nil
+    }
+
     /// MailKit's message viewer uses LF separators as well as its encrypted
     /// outgoing-message parser. Preserve every other byte, including encoded
     /// body data; crypto verification has already finished in the helper.
