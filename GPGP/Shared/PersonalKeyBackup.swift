@@ -11,54 +11,60 @@ nonisolated enum PersonalKeyBackup {
                 return "No personal keyring found. Nothing was exported."
             }
             let common = ["--no-options", "--homedir", home.path, "--batch", "--no-tty", "--no-auto-check-trustdb"]
-            let listed = try PersonalKeySetup.command(executable, common + ["--with-colons", "--fingerprint", "--list-secret-keys", selectedFingerprint], timeout: 15)
-            let rows = listed.1.split(separator: "\n").map { $0.split(separator: ":", omittingEmptySubsequences: false) }
-            guard listed.0 == 0, rows.filter({ $0.first == "sec" }).count == 1,
+            let listed = try KeyringCatalog.command(executable, common + ["--with-colons", "--fingerprint", "--list-secret-keys", selectedFingerprint], timeout: 15)
+            let rows = listed.output.split(separator: "\n").map { $0.split(separator: ":", omittingEmptySubsequences: false) }
+            guard listed.status == 0, rows.filter({ $0.first == "sec" }).count == 1,
                   let fpr = rows.first(where: { $0.first == "fpr" }), fpr.count > 9,
                   fpr[9] == Substring(selectedFingerprint), KeyringCatalog.validFingerprint(selectedFingerprint) else {
                 return "Could not identify exactly one personal secret key for \(identity). Nothing was exported."
             }
             let fingerprint = String(fpr[9])
             let revocation = home.appendingPathComponent("openpgp-revocs.d").appendingPathComponent(fingerprint + ".rev")
-            guard FileManager.default.fileExists(atPath: revocation.path) else {
-                return "The revocation certificate is missing. Backup stopped before exporting keys; existing keys are unchanged."
-            }
+            let includesRevocation = FileManager.default.fileExists(atPath: revocation.path)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                      attributes: [.posixPermissions: 0o700])
             let secret = folder.appendingPathComponent("personal-secret-key.asc")
             let publicKey = folder.appendingPathComponent("personal-public-key.asc")
-            let exportedSecret = try PersonalKeySetup.command(executable, common + ["--pinentry-mode", "ask", "--armor", "--output", secret.path,
+            let exportedSecret = try KeyringCatalog.command(executable, common + ["--pinentry-mode", "ask", "--armor", "--output", secret.path,
                 "--export-secret-keys", fingerprint], timeout: 180)
-            guard exportedSecret.0 == 0 else {
-                return "Secret-key export did not complete. Partial backup retained at:\n\(folder.path)\n\(exportedSecret.1.suffix(500))"
+            guard exportedSecret.status == 0 else {
+                return "Secret-key export did not complete. Partial backup retained at:\n\(folder.path)\n\(exportedSecret.error.suffix(500))"
             }
-            let exportedPublic = try PersonalKeySetup.command(executable, common + ["--armor", "--output", publicKey.path, "--export", fingerprint], timeout: 15)
-            guard exportedPublic.0 == 0 else {
+            let exportedPublic = try KeyringCatalog.command(executable, common + ["--armor", "--output", publicKey.path, "--export", fingerprint], timeout: 15)
+            guard exportedPublic.status == 0 else {
                 return "Public-key export failed. Partial backup retained at:\n\(folder.path)"
             }
             for (file, recordType) in [(secret, "sec"), (publicKey, "pub")] {
-                let checked = try PersonalKeySetup.command(executable, common + ["--with-colons", "--import-options", "show-only", "--dry-run", "--import", file.path], timeout: 15)
-                let records = checked.1.split(separator: "\n").map { $0.split(separator: ":", omittingEmptySubsequences: false) }
+                let checked = try KeyringCatalog.command(executable, common + ["--with-colons", "--import-options", "show-only", "--dry-run", "--import", file.path], timeout: 15)
+                let records = checked.output.split(separator: "\n").map { $0.split(separator: ":", omittingEmptySubsequences: false) }
                 let fingerprints = records.filter { $0.first == "fpr" && $0.count > 9 }
-                guard checked.0 == 0, records.filter({ $0.first == Substring(recordType) }).count == 1,
+                guard checked.status == 0, records.filter({ $0.first == Substring(recordType) }).count == 1,
                       fingerprints.first?[9] == Substring(fingerprint) else {
                     return "Export verification needs review. Partial backup retained at:\n\(folder.path)"
                 }
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             }
             let savedRevocation = folder.appendingPathComponent("revocation-certificate.rev")
-            try FileManager.default.copyItem(at: revocation, to: savedRevocation)
-            guard try Data(contentsOf: savedRevocation) == Data(contentsOf: revocation) else {
-                throw CocoaError(.fileReadCorruptFile)
+            var files = [secret, publicKey]
+            if includesRevocation {
+                try FileManager.default.copyItem(at: revocation, to: savedRevocation)
+                guard try Data(contentsOf: savedRevocation) == Data(contentsOf: revocation) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: savedRevocation.path)
+                files.append(savedRevocation)
             }
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: savedRevocation.path)
+            let revocationNote = includesRevocation
+                ? "Revocation certificate copied and checked. Keep it private because it can invalidate your key."
+                : "Warning: No revocation certificate was available. This backup can restore your key, but it does not contain a certificate to revoke it."
             var hashes: [String: String] = [:]
-            for file in [secret, publicKey, savedRevocation] {
+            for file in files {
                 hashes[file.lastPathComponent] = SHA256.hash(data: try Data(contentsOf: file)).map { String(format: "%02x", $0) }.joined()
             }
             let manifest: [String: Any] = ["identity": identity, "fingerprint": fingerprint,
+                "includesRevocationCertificate": includesRevocation,
                 "created": ISO8601DateFormatter().string(from: Date()), "sha256": hashes,
-                "verification": "Export fingerprints checked; revocation certificate compared byte for byte. Restore not yet tested."]
+                "verification": "Export fingerprints and file hashes checked. Restore not yet tested."]
             try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
                 .write(to: folder.appendingPathComponent("backup-manifest.json"), options: .withoutOverwriting)
             let instructions = """
@@ -69,14 +75,13 @@ nonisolated enum PersonalKeyBackup {
             personal-secret-key.asc is PRIVATE. Keep this backup in a secure location.
             The secret-key export retains the key's passphrase protection, if assigned.
             personal-public-key.asc can be shared with correspondents.
-            revocation-certificate.rev can invalidate your key; keep it private.
-            GnuPG prefixes the revocation armor with a colon to prevent accidental import.
+            \(revocationNote)
 
             Fingerprints and file hashes were checked. A restore has not yet been tested.
             Your original keyring was not modified by this export.
             """
             try Data(instructions.utf8).write(to: folder.appendingPathComponent("README.txt"), options: .withoutOverwriting)
-            return "Backup exported and fingerprints checked.\nRevocation certificate copied and checked.\n\(folder.path)\nKeep this folder in a secure backup location. A restore test is still needed."
+            return "Backup exported and fingerprints checked.\n\(revocationNote)\n\(folder.path)\nKeep this folder in a secure backup location. A restore test is still needed."
         } catch {
             return "Backup stopped: \(error.localizedDescription)\nAny partial backup remains at:\n\(folder.path)\nOriginal keys were retained."
         }

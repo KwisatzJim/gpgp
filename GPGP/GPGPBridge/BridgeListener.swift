@@ -50,7 +50,7 @@ final class BridgeListener: NSObject, NSXPCListenerDelegate, GPGPBridgeProtocol 
     }
 
     func encryptMessage(_ raw: Data, sender: String, recipients: [String], sign: Bool, withReply reply: @escaping (Data?, String?) -> Void) {
-        guard raw.count <= 2 * 1024 * 1024, recipients.count <= 100 else {
+        guard raw.count <= MailKitEncryptionTransport.maximumIncomingBytes, recipients.count <= 100 else {
             reply(nil, "This version supports MIME messages up to 2 MB and 100 recipients."); return
         }
         signingQueue.async {
@@ -60,7 +60,7 @@ final class BridgeListener: NSObject, NSXPCListenerDelegate, GPGPBridgeProtocol 
     }
 
     func signMessage(_ raw: Data, sender: String, withReply reply: @escaping (Data?, String?) -> Void) {
-        guard raw.count <= 2 * 1024 * 1024 else { reply(nil, "Signing is limited to 2 MB in this version."); return }
+        guard raw.count <= MailKitEncryptionTransport.maximumIncomingBytes else { reply(nil, "Signing is limited to 2 MB in this version."); return }
         signingQueue.async {
             let result = PersonalMessageSigner.sign(raw, sender: sender)
             reply(result.0, result.1)
@@ -68,7 +68,7 @@ final class BridgeListener: NSObject, NSXPCListenerDelegate, GPGPBridgeProtocol 
     }
 
     func verifyMessage(_ raw: Data, withReply reply: @escaping (Data?, String?, String?) -> Void) {
-        guard raw.count <= 2 * 1024 * 1024 else { reply(nil, nil, "Signature verification is currently limited to 2 MB."); return }
+        guard raw.count <= MailKitEncryptionTransport.maximumIncomingBytes else { reply(nil, nil, "Signature verification is currently limited to 2 MB."); return }
         verificationQueue.async {
             let result = IncomingSignatureVerifier.verify(raw)
             reply(result.0, result.1, result.2)
@@ -76,7 +76,7 @@ final class BridgeListener: NSObject, NSXPCListenerDelegate, GPGPBridgeProtocol 
     }
 
     func decryptMessage(_ raw: Data, withReply reply: @escaping (Data?, String?, String?, String?) -> Void) {
-        guard raw.count <= 2 * 1024 * 1024 else { reply(nil, nil, nil, "Encrypted-email decoding is currently limited to 2 MB."); return }
+        guard raw.count <= MailKitEncryptionTransport.maximumIncomingBytes else { reply(nil, nil, nil, "Encrypted-email decoding is currently limited to 2 MB."); return }
         decryptionQueue.async {
             let result = IncomingMessageDecryptor.decrypt(raw)
             reply(result.0, result.1, result.2, result.3)

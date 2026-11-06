@@ -82,6 +82,7 @@ enum PersonalMessageEncryptor {
             let packaged = assemble(headers: prepared.headers, armor: armor)
             // Verify the actual package, not merely its multipart Content-Type.
             // Never return a header-only message as successful encryption.
+            try MailKitEncryptionTransport.checkOutgoingSize(packaged)
             _ = try IncomingEncryptedMail.parse(packaged)
             return (packaged, nil)
         } catch { return (nil, error.localizedDescription) }

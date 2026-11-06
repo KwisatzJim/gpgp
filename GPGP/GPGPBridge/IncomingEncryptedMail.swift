@@ -12,7 +12,7 @@ enum IncomingEncryptedMail {
     }
 
     static func parse(_ raw: Data) throws -> Parts {
-        guard raw.count <= 2 * 1024 * 1024, let text = String(data: CanonicalMIME.lineEndings(raw), encoding: .utf8),
+        guard raw.count <= MailKitEncryptionTransport.maximumIncomingBytes, let text = String(data: CanonicalMIME.lineEndings(raw), encoding: .utf8),
               let split = text.range(of: "\r\n\r\n") else { throw error("Unsupported or incomplete encrypted-email format.") }
         let headers = try parseHeaders(String(text[..<split.lowerBound]))
         let types = headers.filter { name($0) == "content-type" }

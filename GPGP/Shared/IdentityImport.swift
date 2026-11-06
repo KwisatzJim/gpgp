@@ -19,15 +19,29 @@ nonisolated enum IdentityImport {
         var revocation: Data?
         var expected: String?
         if directory {
-            struct Manifest: Decodable { let fingerprint: String; let sha256: [String: String] }
+            struct Manifest: Decodable {
+                let fingerprint: String
+                let sha256: [String: String]
+                let includesRevocationCertificate: Bool?
+            }
             let manifest = try JSONDecoder().decode(Manifest.self, from: read(url.appendingPathComponent("backup-manifest.json")))
             guard KeyringCatalog.validFingerprint(manifest.fingerprint) else { throw KeyringCatalog.failure("Invalid backup fingerprint.") }
             expected = manifest.fingerprint
-            for name in ["personal-secret-key.asc", "personal-public-key.asc", "revocation-certificate.rev"] {
+            let certificateName = "revocation-certificate.rev"
+            var files = ["personal-secret-key.asc", "personal-public-key.asc"]
+            if manifest.includesRevocationCertificate == false {
+                guard manifest.sha256[certificateName] == nil,
+                      !FileManager.default.fileExists(atPath: url.appendingPathComponent(certificateName).path) else {
+                    throw KeyringCatalog.failure("The backup manifest disagrees with the revocation certificate. Nothing was imported.")
+                }
+            } else {
+                files.append(certificateName)
+            }
+            for name in files {
                 let data = name == "personal-secret-key.asc" ? secret : try read(url.appendingPathComponent(name))
                 let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                 guard manifest.sha256[name] == hash else { throw KeyringCatalog.failure("Backup verification failed for \(name). Nothing was imported.") }
-                if name == "revocation-certificate.rev" { revocation = data }
+                if name == certificateName { revocation = data }
             }
         }
         let key = try inspect(secret, executable: executable)

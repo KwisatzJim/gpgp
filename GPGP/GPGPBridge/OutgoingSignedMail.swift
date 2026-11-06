@@ -8,7 +8,7 @@ enum OutgoingSignedMail {
     }
 
     static func prepare(_ raw: Data) throws -> Prepared {
-        guard raw.count <= 2 * 1024 * 1024, let text = String(data: raw, encoding: .utf8), !text.contains("\0") else {
+        guard raw.count <= MailKitEncryptionTransport.maximumIncomingBytes, let text = String(data: raw, encoding: .utf8), !text.contains("\0") else {
             throw failure("GPGP supports UTF-8 MIME messages up to 2 MB.")
         }
         let canonical = text.replacingOccurrences(of: "\r\n", with: "\n")

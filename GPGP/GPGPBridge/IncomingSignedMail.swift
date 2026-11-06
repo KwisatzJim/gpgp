@@ -9,7 +9,7 @@ enum IncomingSignedMail {
     }
 
     static func parse(_ raw: Data) throws -> Parts {
-        guard raw.count <= 2 * 1024 * 1024, let text = String(data: CanonicalMIME.lineEndings(raw), encoding: .utf8),
+        guard raw.count <= MailKitEncryptionTransport.maximumIncomingBytes, let text = String(data: CanonicalMIME.lineEndings(raw), encoding: .utf8),
               let separator = text.range(of: "\r\n\r\n") else { throw failure("Unsupported or incomplete signed-email format.") }
         let outer = try headers(String(text[..<separator.lowerBound]))
         guard let type = single("content-type", in: outer),
