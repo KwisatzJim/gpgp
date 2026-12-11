@@ -220,26 +220,166 @@ nonisolated enum KeyringCatalog {
     }
 
     struct CommandResult: Sendable { let status: Int32; let output: String; let error: String }
+
     static func command(_ executable: String, _ arguments: [String], timeout: TimeInterval = 15) throws -> CommandResult {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("gpgp-key-command-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let outURL = folder.appendingPathComponent("stdout"), errURL = folder.appendingPathComponent("stderr")
-        for file in [outURL, errURL] {
-            guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
+        guard timeout.isFinite, timeout > 0 else { throw failure("GnuPG did not finish in time.") }
+        let output = Pipe()
+        let errors = Pipe()
+        let outputHandle = output.fileHandleForReading
+        let errorHandle = errors.fileHandleForReading
+        let outputWriter = output.fileHandleForWriting
+        let errorWriter = errors.fileHandleForWriting
+        let handles = [outputHandle, errorHandle, outputWriter, errorWriter]
+        defer { handles.forEach { try? $0.close() } }
+        for handle in handles {
+            guard fcntl(handle.fileDescriptor, F_SETFD, FD_CLOEXEC) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
         }
-        let output = try FileHandle(forWritingTo: outURL), errors = try FileHandle(forWritingTo: errURL)
-        defer { try? output.close(); try? errors.close() }
-        let process = Process(); process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
-        process.standardInput = FileHandle.nullDevice; process.standardOutput = output; process.standardError = errors
-        try process.run()
-        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
-        defer { deadline.cancel() }
-        process.waitUntilExit(); try output.close(); try errors.close()
-        let outData = try Data(contentsOf: outURL), errData = try Data(contentsOf: errURL)
-        guard outData.count <= 5 * 1024 * 1024, errData.count <= 5 * 1024 * 1024 else { throw failure("GnuPG returned too much key metadata.") }
-        return CommandResult(status: process.terminationStatus, output: String(decoding: outData, as: UTF8.self),
-                             error: String(decoding: errData.prefix(2000), as: UTF8.self))
+
+        var child = try spawn(executable, arguments, stdout: outputWriter.fileDescriptor,
+                              stderr: errorWriter.fileDescriptor)
+        do {
+            try outputWriter.close()
+            try errorWriter.close()
+            let (outData, errData) = try capture(
+                stdout: outputHandle.fileDescriptor, stderr: errorHandle.fileDescriptor,
+                child: &child, deadline: .now() + timeout
+            )
+            return CommandResult(status: child.status, output: String(decoding: outData, as: UTF8.self),
+                                 error: String(decoding: errData, as: UTF8.self))
+        } catch {
+            child.terminateAndReap()
+            throw error
+        }
+    }
+
+    private static func spawn(_ executable: String, _ arguments: [String],
+                              stdout: Int32, stderr: Int32) throws -> OwnedChild {
+        func check(_ result: Int32) throws {
+            if result != 0 { throw POSIXError(POSIXErrorCode(rawValue: result) ?? .EIO) }
+        }
+
+        // Keep dup sources separate from stdin/stdout/stderr even if the caller closed one.
+        let output = fcntl(stdout, F_DUPFD_CLOEXEC, 3)
+        guard output >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { _ = Darwin.close(output) }
+        let errors = fcntl(stderr, F_DUPFD_CLOEXEC, 3)
+        guard errors >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { _ = Darwin.close(errors) }
+
+        var actions: posix_spawn_file_actions_t?
+        try check(posix_spawn_file_actions_init(&actions))
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        try check(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0))
+        try check(posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO))
+        try check(posix_spawn_file_actions_adddup2(&actions, errors, STDERR_FILENO))
+
+        var attributes: posix_spawnattr_t?
+        try check(posix_spawnattr_init(&attributes))
+        defer { posix_spawnattr_destroy(&attributes) }
+        try check(posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)))
+
+        let path = URL(fileURLWithPath: executable).path
+        var argv = ([path] + arguments).map { strdup($0) }
+        defer { argv.forEach { free($0) } }
+        guard argv.allSatisfy({ $0 != nil }) else { throw POSIXError(.ENOMEM) }
+        argv.append(nil)
+        var pid: pid_t = 0
+        try check(posix_spawn(&pid, path, &actions, &attributes, &argv, environ))
+        return OwnedChild(pid: pid)
+    }
+
+    // No Foundation Process or other waiter owns this PID. Until waitpid
+    // consumes the child's status, the kernel cannot recycle its identifier.
+    private struct OwnedChild {
+        var pid: pid_t?
+        private(set) var status: Int32 = 0
+
+        mutating func reap(_ options: Int32) throws -> Bool {
+            guard let pid else { return true }
+            var waitStatus: Int32 = 0
+            while true {
+                let result = waitpid(pid, &waitStatus, options)
+                if result == 0 { return false }
+                if result < 0 {
+                    if errno == EINTR { continue }
+                    let code = errno
+                    self.pid = nil
+                    throw POSIXError(POSIXErrorCode(rawValue: code) ?? .ECHILD)
+                }
+                let signal = waitStatus & 0x7f
+                status = signal == 0 ? (waitStatus >> 8) & 0xff : signal
+                self.pid = nil
+                return true
+            }
+        }
+
+        mutating func terminateAndReap() {
+            guard (try? reap(WNOHANG)) == false, let pid else { return }
+            _ = Darwin.kill(pid, SIGTERM)
+            let grace = DispatchTime.now() + .milliseconds(200)
+            while DispatchTime.now() < grace {
+                guard (try? reap(WNOHANG)) == false else { return }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            if let pid = self.pid {
+                _ = Darwin.kill(pid, SIGKILL)
+                _ = try? reap(0)
+            }
+        }
+    }
+
+    private static func capture(stdout: Int32, stderr: Int32, child: inout OwnedChild,
+                                deadline: DispatchTime) throws -> (Data, Data) {
+        let streamLimit = 5 * 1024 * 1024
+        let diagnosticLimit = 2_000
+        var descriptors = [pollfd(fd: stdout, events: Int16(POLLIN), revents: 0),
+                           pollfd(fd: stderr, events: Int16(POLLIN), revents: 0)]
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        var output = Data()
+        var diagnostic = Data()
+        var stderrCount = 0
+
+        while true {
+            let running = try !child.reap(WNOHANG)
+            let now = DispatchTime.now()
+            guard now < deadline else { throw failure("GnuPG did not finish in time.") }
+            let remaining = deadline.uptimeNanoseconds - now.uptimeNanoseconds
+            // After exit, drain already-queued bytes without waiting on inherited pipes.
+            let wait = running ? Int32(min(50, ceil(Double(remaining) / 1_000_000))) : 0
+            let ready = descriptors.withUnsafeMutableBufferPointer {
+                Darwin.poll($0.baseAddress, nfds_t($0.count), wait)
+            }
+            if ready < 0 {
+                if errno == EINTR { continue }
+                throw failure("Could not read GnuPG output.")
+            }
+            if ready == 0, !running { return (output, diagnostic) }
+
+            for index in descriptors.indices where descriptors[index].revents != 0 {
+                let count = buffer.withUnsafeMutableBytes {
+                    Darwin.read(descriptors[index].fd, $0.baseAddress, $0.count)
+                }
+                if count < 0 {
+                    if errno == EINTR || errno == EAGAIN { continue }
+                    throw failure("Could not read GnuPG output.")
+                }
+                if count == 0 {
+                    descriptors[index].fd = -1
+                    continue
+                }
+                let previousCount = index == 0 ? output.count : stderrCount
+                guard count <= streamLimit - previousCount else {
+                    throw failure("GnuPG returned too much key metadata.")
+                }
+                if index == 0 {
+                    output.append(contentsOf: buffer.prefix(count))
+                } else {
+                    stderrCount += count
+                    diagnostic.append(contentsOf: buffer.prefix(min(count, diagnosticLimit - diagnostic.count)))
+                }
+            }
+        }
     }
 }
