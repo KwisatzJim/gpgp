@@ -56,7 +56,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer npm test --prefix Scrip
 
 It generates disposable OpenPGP.js keys and PGP/MIME messages, verifies/decrypts them through GPGP, then independently verifies/decrypts GPGP’s replies. Exact MIME content bytes are compared in both directions. It sends no mail and accesses no personal keys. The normal Swift suite skips this optional test unless the harness supplies its temporary fixtures. This does not replace real mail-client delivery testing.
 
-Tests create disposable keys in their own temporary keyring, test signatures and tampering, encryption/decryption, HTML/attachment preservation, import review, recipient policy, malformed data, and MailKit line endings. They do not alter the personal keyring or send email.
+Tests create disposable keys in their own temporary keyring, test signatures and tampering, encryption/decryption, HTML/attachment preservation, import review, recipient policy, malformed data, and MailKit line endings. The suite also checks that keyring commands stop on excess output or timeout. They do not alter the personal keyring or send email.
 
 CI runs the core regression suite, the independent OpenPGP.js check, and an unsigned app/extension build on GitHub’s Xcode 27 runner. It never accesses personal keys or signing credentials.
 
