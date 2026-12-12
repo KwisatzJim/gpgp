@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/KwisatzJim/gpgp/actions/workflows/ci.yml/badge.svg)](https://github.com/KwisatzJim/gpgp/actions/workflows/ci.yml)
 
-A Swift companion app and MailKit extension for OpenPGP email on macOS 27. Packaged builds include a private GnuPG runtime and macOS passphrase dialog. Your keys remain in `~/.gnupg`, outside the app. Development builds can use a separately installed engine. This is a development preview. The self-contained 0.2.0 test app and DMG are Developer ID signed, notarized by Apple, and stapled.
+A Swift companion app and MailKit extension for OpenPGP email on macOS 27. Packaged builds include a private GnuPG runtime and macOS passphrase dialog. Your keys remain in `~/.gnupg`, outside the app. Development builds can use a separately installed engine. This is a development preview.
 
-No public binary release is available yet. The notarized 0.2.0 DMG is currently a private test artifact; this repository publishes the source and build instructions.
+Download the Apple Silicon DMG and corresponding runtime sources from the [latest GitHub release](https://github.com/KwisatzJim/gpgp/releases/latest). The release app and DMG are Developer ID signed, notarized by Apple, and stapled.
 
 ## Using the app
 
